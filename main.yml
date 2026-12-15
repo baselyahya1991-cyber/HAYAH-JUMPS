@@ -1,0 +1,132 @@
+
+name: HAYAH JUMPS APK Build
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '**.zip'
+      - '.github/workflows/main.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Locate and extract project ZIP
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          ZIP_FILE="$(find . -type f -iname '*.zip' \
+            -not -path './.git/*' | head -n 1)"
+
+          if [ -z "$ZIP_FILE" ]; then
+            echo "ERROR: No project ZIP file found."
+            exit 1
+          fi
+
+          echo "Found project archive: $ZIP_FILE"
+
+          mkdir -p "$RUNNER_TEMP/hayah-project"
+          unzip -q "$ZIP_FILE" -d "$RUNNER_TEMP/hayah-project"
+
+          WRAPPER="$(find "$RUNNER_TEMP/hayah-project" \
+            -type f -iname 'gradlew' -print -quit)"
+
+          if [ -z "$WRAPPER" ]; then
+            echo "ERROR: Gradle wrapper not found in ZIP."
+            find "$RUNNER_TEMP/hayah-project" -maxdepth 4 -type f
+            exit 1
+          fi
+
+          PROJECT_DIR="$(dirname "$WRAPPER")"
+
+          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+          echo "Found Android project at: $PROJECT_DIR"
+
+          if [ ! -f "$PROJECT_DIR/gradle/wrapper/gradle-wrapper.properties" ]; then
+            echo "ERROR: Gradle wrapper properties are missing."
+            exit 1
+          fi
+
+          if [ ! -f "$PROJECT_DIR/gradle/wrapper/gradle-wrapper.jar" ]; then
+            echo "ERROR: Gradle wrapper JAR is missing."
+            exit 1
+          fi
+
+          sed -i 's/\r$//' "$WRAPPER"
+          chmod +x "$WRAPPER"
+
+      - name: Install Android SDK packages
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+
+          if [ -z "$SDK_ROOT" ]; then
+            echo "ERROR: Android SDK location not found."
+            exit 1
+          fi
+
+          SDKMANAGER="$(find "$SDK_ROOT/cmdline-tools" \
+            -type f -name sdkmanager -print -quit)"
+
+          if [ -z "$SDKMANAGER" ]; then
+            echo "ERROR: sdkmanager not found."
+            exit 1
+          fi
+
+          yes | "$SDKMANAGER" --licenses >/dev/null || true
+
+          "$SDKMANAGER" --install \
+            "platform-tools" \
+            "platforms;android-36" \
+            "build-tools;36.0.0"
+
+      - name: Build Debug APK
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          cd "$PROJECT_DIR"
+
+          ./gradlew --no-daemon --stacktrace assembleDebug
+
+      - name: Collect APK files
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          mkdir -p apk-output
+
+          find "$PROJECT_DIR" -type f -path '*/build/outputs/apk/*' \
+            -name '*.apk' -exec cp {} apk-output/ \;
+
+          if [ -z "$(find apk-output -type f -name '*.apk' -print -quit)" ]; then
+            echo "ERROR: No APK files were generated."
+            exit 1
+          fi
+
+          ls -lh apk-output/
+
+      - name: Upload HAYAH JUMPS APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: HAYAH-JUMPS-APK
+          path: apk-output/*.apk
+          if-no-files-found: error
+          retention-days: 14
